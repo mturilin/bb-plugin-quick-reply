@@ -22,6 +22,10 @@
 //   - BB's timeline unloads rows far from the viewport and re-renders replies
 //     while they stream, so a MutationObserver re-scans (debounced). Marks
 //     are keyed by line text, not by element, and survive this.
+//   - The toolbar never covers the line it acts on (that blocked selecting
+//     the text): it sits right of the reply, or, when the reply fills the
+//     chat, just above the line. In that second case the pointer crosses the
+//     line above to reach it, so moving to another line waits a moment.
 //   - The bar's ↑ / ↓ buttons call `jumpToMark`, which scrolls the chat to a
 //     marked line and flashes it once the scroll has stopped (a long smooth
 //     scroll outlasts the flash if both start together). A line in a row BB has unloaded is not on
@@ -51,6 +55,12 @@ const HOVER_ATTR = "data-lr-hover";
 const FLASH_ATTR = "data-lr-flash";
 const RESCAN_DELAY_MS = 120;
 const HIDE_DELAY_MS = 250;
+/**
+ * While the toolbar sits above (or below) its line, the pointer crosses the
+ * neighbouring line to reach it; moving to another line takes this long to
+ * take effect, and reaching the toolbar first cancels it.
+ */
+const SWITCH_DELAY_MS = 200;
 /** How long a line jumped to stays outlined; app.css fades it over this time. */
 const FLASH_MS = 1600;
 /** Wait after each search scroll for BB to load rows and our scan to run. */
@@ -188,6 +198,12 @@ export function mountLineControls(signal: AbortSignal): () => void {
   let editing: { el: HTMLElement; binding: Binding } | null = null;
   let rescanTimer: ReturnType<typeof setTimeout> | null = null;
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  // True while the toolbar sits above or below the active line instead of
+  // beside the reply; then a switch to another line waits (switchTimer) so
+  // the pointer can cross that line on its way to the toolbar.
+  let offLine = false;
+  let switchTimer: ReturnType<typeof setTimeout> | null = null;
+  let switchTarget: HTMLElement | null = null;
   // The mark each thread's last ↑ / ↓ press went to, and the press counter
   // that lets a newer press cancel a search still running.
   const lastJumped = new Map<string, LineRef>();
@@ -331,6 +347,7 @@ export function mountLineControls(signal: AbortSignal): () => void {
 
   function show(el: HTMLElement) {
     cancelHide();
+    cancelSwitch();
     if (active !== el) {
       if (active !== null) setAttr(active, HOVER_ATTR, null);
       active = el;
@@ -343,8 +360,10 @@ export function mountLineControls(signal: AbortSignal): () => void {
 
   function hide() {
     hideTimer = null;
+    cancelSwitch();
     if (active !== null) setAttr(active, HOVER_ATTR, null);
     active = null;
+    offLine = false;
     toolbar.hidden = true;
   }
 
@@ -358,13 +377,48 @@ export function mountLineControls(signal: AbortSignal): () => void {
   }
 
   /**
-   * Put the toolbar beside the active line: right of the reply when there is
-   * room inside the chat viewport, otherwise over the reply's right edge.
+   * Move the toolbar to `el` after SWITCH_DELAY_MS, unless the pointer
+   * reaches the toolbar or returns to the active line first. A pending switch
+   * to the same line keeps its timer, so moving within that line does not
+   * keep pushing it back.
+   */
+  function scheduleSwitch(el: HTMLElement) {
+    cancelHide();
+    if (switchTimer !== null && switchTarget === el) return;
+    cancelSwitch();
+    switchTarget = el;
+    switchTimer = setTimeout(() => {
+      switchTimer = null;
+      switchTarget = null;
+      if (el.isConnected && bindings.has(el)) show(el);
+    }, SWITCH_DELAY_MS);
+  }
+
+  function cancelSwitch() {
+    if (switchTimer !== null) clearTimeout(switchTimer);
+    switchTimer = null;
+    switchTarget = null;
+  }
+
+  /**
+   * Put the toolbar beside the active line without ever covering it: right
+   * of the reply when there is room inside the chat viewport, otherwise just
+   * above the line, aligned with the reply's right edge (just below it when
+   * the line is at the top of the viewport).
    *
-   * Inside the reply, the toolbar must not cover BB's own controls in the
-   * line. A code block's header holds a "Copy code" button in its top-right
-   * corner, exactly where the toolbar lands, so the toolbar steps left of any
-   * button or link it would overlap (found by `shiftClearOf`).
+   * Why not over the line's right end (the old fallback): the toolbar then
+   * covered the very text the user was reading and blocked selecting it.
+   * Above the line it covers the end of the line before instead, which the
+   * user chose as the lesser cost. Only a line taller than the whole
+   * viewport still gets the toolbar on top of it, as nothing else is in view.
+   *
+   * The toolbar must not cover BB's own controls either. A code block's
+   * header holds a "Copy code" button in its top-right corner, so the
+   * toolbar steps left of any button or link of the reply it would overlap
+   * (found by `shiftClearOf`).
+   *
+   * Post-conditions: sets `offLine` to whether the toolbar sits above or
+   *   below the line rather than beside the reply (see `onPointerOver`).
    */
   function positionToolbar() {
     if (active === null || toolbar.hidden) return;
@@ -385,9 +439,15 @@ export function mountLineControls(signal: AbortSignal): () => void {
     const width = toolbar.offsetWidth;
     const height = toolbar.offsetHeight;
     let left = reply.right + 6;
-    const top = Math.min(Math.max(line.top, bounds.top + 2), bounds.bottom - height - 2);
-    if (left + width > bounds.right - 4) {
-      left = shiftClearOf(active, reply.right - width, top, width, height);
+    let top = Math.min(Math.max(line.top, bounds.top + 2), bounds.bottom - height - 2);
+    offLine = left + width > bounds.right - 4;
+    if (offLine) {
+      // Touching the line (no gap), so the pointer goes straight from the
+      // line into the toolbar without crossing anything else.
+      if (line.top - height >= bounds.top + 2) top = line.top - height;
+      else if (line.bottom + height <= bounds.bottom - 2) top = line.bottom;
+      else offLine = false; // taller than the viewport: no room off the line
+      left = shiftClearOf(binding.markdown, reply.right - width, top, width, height);
       left = Math.max(left, reply.left);
     }
     toolbar.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
@@ -395,12 +455,13 @@ export function mountLineControls(signal: AbortSignal): () => void {
 
   /**
    * Move a toolbar placed at (`left`, `top`) leftwards until it overlaps none
-   * of the clickable elements inside `line` (BB's copy buttons, links).
+   * of the clickable elements inside `within` (BB's copy buttons, links). The
+   * whole reply is searched, as a toolbar above a line covers the line before.
    *
    * Returns the new left edge; unchanged when nothing is in the way.
    */
-  function shiftClearOf(line: HTMLElement, left: number, top: number, width: number, height: number): number {
-    const controls = Array.from(line.querySelectorAll("button, a[href], [role='button']"))
+  function shiftClearOf(within: HTMLElement, left: number, top: number, width: number, height: number): number {
+    const controls = Array.from(within.querySelectorAll("button, a[href], [role='button']"))
       .map((el) => el.getBoundingClientRect())
       .filter((r) => r.width > 0 && r.height > 0 && r.bottom > top && r.top < top + height)
       .sort((a, b) => b.right - a.right);
@@ -597,11 +658,15 @@ export function mountLineControls(signal: AbortSignal): () => void {
     if (!(target instanceof Element)) return;
     if (layer.contains(target)) {
       cancelHide();
+      cancelSwitch();
       return;
     }
     const line = target.closest<HTMLElement>(`[${UNIT_ATTR}]`);
-    if (line !== null && bindings.has(line)) show(line);
-    else scheduleHide();
+    if (line === null || !bindings.has(line)) scheduleHide();
+    // The toolbar sits off its line, over its neighbour: the pointer may only
+    // be passing through on its way to the toolbar, so switch after a pause.
+    else if (offLine && active !== null && line !== active && !toolbar.hidden) scheduleSwitch(line);
+    else show(line);
   }
 
   function onPointerDown(event: PointerEvent) {
@@ -693,6 +758,7 @@ export function mountLineControls(signal: AbortSignal): () => void {
     window.removeEventListener("storage", onStorage);
     if (rescanTimer !== null) clearTimeout(rescanTimer);
     cancelHide();
+    cancelSwitch();
     if (jumper === jumpTo) jumper = null;
     jumpGeneration++; // stops a search still running
     if (flashTimer !== null) clearTimeout(flashTimer);
