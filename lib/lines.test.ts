@@ -14,10 +14,17 @@ function root(html: string): Element {
 
 const texts = (html: string) => extractUnits(root(html)).map((u) => u.text);
 
-test("paragraphs and list items are lines; headings and rules are not", () => {
+test("paragraphs, headings, and list items are lines; rules are not", () => {
   assert.deepEqual(
     texts(`<h2>Plan</h2><p>First <strong>step</strong>.</p><hr><ul><li>One</li><li>Two <code>x</code></li></ul><ol><li>Three</li></ol>`),
-    ["First step.", "One", "Two x", "Three"],
+    ["Plan", "First step.", "One", "Two x", "Three"],
+  );
+});
+
+test("headings above bullet lists are lines of their own", () => {
+  assert.deepEqual(
+    texts(`<h3>2. Best for AirDrop-style file &amp; text drops: <strong>LocalSend</strong></h3><ul><li>Free, open-source.</li><li>Great for sending files.</li></ul>`),
+    ["2. Best for AirDrop-style file & text drops: LocalSend", "Free, open-source.", "Great for sending files."],
   );
 });
 

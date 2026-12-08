@@ -33,9 +33,15 @@
   background-color: color-mix(in oklab, var(--warning) 12%, transparent);
 }
 
-/* Paragraphs and list items get a little room so the colored edge does not
-   touch the text. */
+/* Paragraphs, headings, and list items get a little room so the colored edge
+   does not touch the text. */
 p[data-lr-vote],
+h1[data-lr-vote],
+h2[data-lr-vote],
+h3[data-lr-vote],
+h4[data-lr-vote],
+h5[data-lr-vote],
+h6[data-lr-vote],
 li[data-lr-vote],
 div[data-lr-vote] {
   padding-left: 0.5rem;
@@ -83,6 +89,9 @@ div[data-lr-vote] {
   color: var(--lr-comment);
   font-family: inherit;
   font-size: 0.8125rem;
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 1.4;
   white-space: pre-wrap;
   transition: background-color 120ms ease-out;
 }

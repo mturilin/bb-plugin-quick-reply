@@ -3,9 +3,9 @@
 // What: walks the HTML BB renders for an assistant message and returns the
 //   elements a person would react to one by one, with their text.
 // Why: rendered Markdown has no fixed lines (wrapping depends on window
-//   width), so a "line" is a structural unit: a paragraph, a list item, a
-//   table row, or a code block. Headings and rules only organize the reply
-//   and get no controls.
+//   width), so a "line" is a structural unit: a paragraph, a heading, a list
+//   item, a table row, or a code block. Horizontal rules only organize the
+//   reply and get no controls.
 // Design notes:
 //   - Works on BB's DOM as it is today (observed on bb 0.46): the reply's
 //     Markdown root is `[data-markdown-preview]`, and paragraphs, lists,
@@ -25,9 +25,10 @@ export interface Unit {
   text: string;
 }
 
-const SKIP = new Set(["H1", "H2", "H3", "H4", "H5", "H6", "HR", "BR", "SCRIPT", "STYLE"]);
+const SKIP = new Set(["HR", "BR", "SCRIPT", "STYLE"]);
+const HEADING = new Set(["H1", "H2", "H3", "H4", "H5", "H6"]);
 const LIST = new Set(["UL", "OL"]);
-const BLOCKS = "p, ul, ol, blockquote, table, pre";
+const BLOCKS = "p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, table, pre";
 
 /** Collapse runs of whitespace; trims the ends. */
 export function normalize(text: string): string {
@@ -79,7 +80,7 @@ function collect(root: Element, out: Unit[]) {
   for (const child of Array.from(root.children)) {
     const tag = child.tagName;
     if (SKIP.has(tag)) continue;
-    if (tag === "P") pushIfText(out, child, normalize(child.textContent ?? ""));
+    if (tag === "P" || HEADING.has(tag)) pushIfText(out, child, normalize(child.textContent ?? ""));
     else if (tag === "PRE") pushIfText(out, child, codeText(child));
     else if (LIST.has(tag)) collectList(child, out);
     else if (tag === "TABLE") collectTable(child, out);

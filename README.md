@@ -54,8 +54,8 @@ command or tool to agent threads, and the message reads like one you wrote.
 
 ![A reviewed reply: one line marked agreed in green, one disagreed in red, a comment under another, and the Submit replies bar above the message box](assets/screenshots/marked-reply.png)
 
-What counts as a line: each paragraph, list item, table row (not the header)
-and code block. Headings and horizontal rules get no controls. A list item
+What counts as a line: each paragraph, heading, list item, table row (not the
+header) and code block. Horizontal rules get no controls. A list item
 with a nested list is one line for its own text; the nested items are lines
 of their own.
 
