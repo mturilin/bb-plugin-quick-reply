@@ -22,7 +22,7 @@
 //     what they are sending once the lines have scrolled away. Which mark is
 //     current is deliberately not shown.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerDraftSnapshot } from "@get-bb/plugin-sdk";
 import { definePluginApp, useComposer } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
@@ -102,6 +102,18 @@ interface PendingSend {
   saved: ComposerDraftSnapshot;
 }
 
+/**
+ * The message box editor that belongs to the composer holding `bar`: the
+ * editable element inside the nearest ancestor of `bar` that has one.
+ */
+function composerEditorOf(bar: Element): Element | null {
+  for (let node = bar.parentElement; node !== null; node = node.parentElement) {
+    const editor = node.querySelector('[contenteditable="true"], textarea');
+    if (editor !== null) return editor;
+  }
+  return null;
+}
+
 function RepliesBar() {
   const composer = useComposer();
   const threadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
@@ -132,7 +144,33 @@ function RepliesBar() {
       .finally(() => setSending(false));
   }, [pending, draft, composer]);
 
-  if (threadId === null || marks.length === 0) return null;
+  // Enter in an empty message box submits the replies, as if the user had
+  // clicked "Submit replies". BB offers no composer key hook, so this listens
+  // on the window (capture phase, ahead of BB's own key handlers) and acts only when
+  // the key comes from this composer's editor: the nearest editable element
+  // around the bar. With text in the box, Enter keeps its usual meaning.
+  const barRef = useRef<HTMLDivElement>(null);
+  const enterSubmitRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const submitReplies = enterSubmitRef.current;
+      const bar = barRef.current;
+      if (submitReplies === null || bar === null) return;
+      if (event.key !== "Enter" || event.isComposing) return;
+      if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (!(event.target instanceof Element) || !composerEditorOf(bar)?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      submitReplies();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  if (threadId === null || marks.length === 0) {
+    enterSubmitRef.current = null;
+    return null;
+  }
 
   const jump = async (direction: Direction) => {
     const result = await jumpToMark(threadId, direction);
@@ -157,9 +195,10 @@ function RepliesBar() {
       );
     }
   };
+  enterSubmitRef.current = composer.isEmpty ? submit : null;
 
   return (
-    <div className="lr-bar" role="region" aria-label="Line replies">
+    <div ref={barRef} className="lr-bar" role="region" aria-label="Line replies">
       <span className="lr-nav">
         <IconButton icon="arrow-up" label="Previous marked line" onClick={() => void jump("previous")} />
         <span className="lr-count">Replies: {marks.length}</span>
