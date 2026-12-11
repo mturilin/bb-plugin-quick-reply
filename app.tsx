@@ -22,7 +22,8 @@
 //     what they are sending once the lines have scrolled away. Which mark is
 //     current is deliberately not shown.
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { ComposerDraftSnapshot } from "@get-bb/plugin-sdk";
 import { definePluginApp, useComposer } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { jumpToMark, mountLineControls, rowRanks } from "./content.ts";
@@ -91,11 +92,46 @@ function IconButton(props: { icon: IconName; label: string; onClick: () => void 
  * message box, submits it, and on success removes the sent marks. On
  * failure: restores the message box and shows an error toast.
  */
+/**
+ * A send in progress: the replies are already in the message box and wait for
+ * the next render to submit (see RepliesBar).
+ */
+interface PendingSend {
+  threadId: string;
+  sent: readonly LineMark[];
+  saved: ComposerDraftSnapshot;
+}
+
 function RepliesBar() {
   const composer = useComposer();
   const threadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
   const marks = useThreadMarks(threadId);
   const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<PendingSend | null>(null);
+
+  // Submit only once the inserted replies have reached a render. The host
+  // decides whether Enter may submit (`isSubmittingBlocked`) from the draft it
+  // last rendered, so calling `submit` right after `insert` with an empty
+  // message box is rejected with "Type a message first."
+  const draft = composer.draft;
+  useEffect(() => {
+    if (pending === null || draft === pending.saved) return;
+    setPending(null);
+    const { threadId: sentThreadId, sent, saved } = pending;
+    // The SDK requires an options object; `experimental_data` only reaches
+    // other plugins' dispatch hooks, never the agent.
+    composer
+      .submit({ experimental_data: null })
+      .then(() => marksStore().remove(sentThreadId, sent))
+      .catch((cause: unknown) => {
+        composer.replace(saved);
+        toast.error(
+          `Replies not sent: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      })
+      .finally(() => setSending(false));
+  }, [pending, draft, composer]);
+
   if (threadId === null || marks.length === 0) return null;
 
   const jump = async (direction: Direction) => {
@@ -105,24 +141,20 @@ function RepliesBar() {
     }
   };
 
-  const submit = async () => {
+  const submit = () => {
     if (sending) return;
     const sent = orderMarks(marks, rowRanks());
     const saved = composer.draft;
     setSending(true);
     try {
       composer.insert(formatReplies(sent), { at: "end", block: true });
-      // The SDK requires an options object; `experimental_data` only reaches
-      // other plugins' dispatch hooks, never the agent.
-      await composer.submit({ experimental_data: null });
-      marksStore().remove(threadId, sent);
+      setPending({ threadId, sent, saved });
     } catch (cause) {
       composer.replace(saved);
+      setSending(false);
       toast.error(
         `Replies not sent: ${cause instanceof Error ? cause.message : String(cause)}`,
       );
-    } finally {
-      setSending(false);
     }
   };
 
@@ -146,7 +178,7 @@ function RepliesBar() {
         type="button"
         className="lr-text-button lr-primary"
         disabled={sending}
-        onClick={() => void submit()}
+        onClick={submit}
       >
         {sending ? "Sending…" : "Submit replies"}
       </button>
