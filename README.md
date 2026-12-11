@@ -49,7 +49,8 @@ command or tool to agent threads, and the message reads like one you wrote.
   away: ↑ starts from the newest, ↓ from the oldest, and both wrap around.
 - **Send.** **Submit replies** sends your marks at once, or queues them if
   the agent is still working. With the message box empty, **Enter** does the
-  same. Anything you had already typed in the message box goes along, with the
+  same, also when the message box isn't focused (but not while you are on
+  another input, button or dialog). Anything you had already typed in the message box goes along, with the
   replies after it. **Clear** drops every mark in the thread.
 
 ![A reviewed reply: one line marked agreed in green, one disagreed in red, a comment under another, and the Submit replies bar above the message box](assets/screenshots/marked-reply.png)

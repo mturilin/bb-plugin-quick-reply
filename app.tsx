@@ -102,6 +102,25 @@ interface PendingSend {
   saved: ComposerDraftSnapshot;
 }
 
+/** Elements where Enter has its own meaning; Enter there is never taken over. */
+const INTERACTIVE = [
+  "input",
+  "textarea",
+  "select",
+  "button",
+  "a[href]",
+  "[contenteditable]:not([contenteditable='false'])",
+  "[role='button']",
+  "[role='link']",
+  "[role='menu']",
+  "[role='menuitem']",
+  "[role='listbox']",
+  "[role='option']",
+  "[role='textbox']",
+  "[role='dialog']",
+  "[role='alertdialog']",
+].join(", ");
+
 /**
  * The message box editor that belongs to the composer holding `bar`: the
  * editable element inside the nearest ancestor of `bar` that has one.
@@ -146,9 +165,12 @@ function RepliesBar() {
 
   // Enter in an empty message box submits the replies, as if the user had
   // clicked "Submit replies". BB offers no composer key hook, so this listens
-  // on the window (capture phase, ahead of BB's own key handlers) and acts only when
-  // the key comes from this composer's editor: the nearest editable element
-  // around the bar. With text in the box, Enter keeps its usual meaning.
+  // on the window (capture phase, ahead of BB's own key handlers). It acts
+  // when the key comes from this composer's editor (the nearest editable
+  // element around the bar) or from no control at all (focus on the page
+  // itself, e.g. after reading or marking lines). Enter on any other input,
+  // button, link, menu or dialog keeps its usual meaning, as does Enter with
+  // text in the box.
   const barRef = useRef<HTMLDivElement>(null);
   const enterSubmitRef = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -158,7 +180,10 @@ function RepliesBar() {
       if (submitReplies === null || bar === null) return;
       if (event.key !== "Enter" || event.isComposing) return;
       if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (!(event.target instanceof Element) || !composerEditorOf(bar)?.contains(event.target)) return;
+      if (event.defaultPrevented || bar.offsetParent === null) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!composerEditorOf(bar)?.contains(target) && target.closest(INTERACTIVE) !== null) return;
       event.preventDefault();
       event.stopPropagation();
       submitReplies();
