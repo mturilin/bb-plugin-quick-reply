@@ -22,7 +22,8 @@
 //     what they are sending once the lines have scrolled away. Which mark is
 //     current is deliberately not shown.
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { ComposerDraftSnapshot } from "@get-bb/plugin-sdk";
 import { definePluginApp, useComposer } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { jumpToMark, mountLineControls, rowRanks } from "./content.ts";
@@ -91,12 +92,110 @@ function IconButton(props: { icon: IconName; label: string; onClick: () => void 
  * message box, submits it, and on success removes the sent marks. On
  * failure: restores the message box and shows an error toast.
  */
+/**
+ * A send in progress: the replies are already in the message box and wait for
+ * the next render to submit (see RepliesBar).
+ */
+interface PendingSend {
+  threadId: string;
+  sent: readonly LineMark[];
+  saved: ComposerDraftSnapshot;
+}
+
+/** Elements where Enter has its own meaning; Enter there is never taken over. */
+const INTERACTIVE = [
+  "input",
+  "textarea",
+  "select",
+  "button",
+  "a[href]",
+  "[contenteditable]:not([contenteditable='false'])",
+  "[role='button']",
+  "[role='link']",
+  "[role='menu']",
+  "[role='menuitem']",
+  "[role='listbox']",
+  "[role='option']",
+  "[role='textbox']",
+  "[role='dialog']",
+  "[role='alertdialog']",
+].join(", ");
+
+/**
+ * The message box editor that belongs to the composer holding `bar`: the
+ * editable element inside the nearest ancestor of `bar` that has one.
+ */
+function composerEditorOf(bar: Element): Element | null {
+  for (let node = bar.parentElement; node !== null; node = node.parentElement) {
+    const editor = node.querySelector('[contenteditable="true"], textarea');
+    if (editor !== null) return editor;
+  }
+  return null;
+}
+
 function RepliesBar() {
   const composer = useComposer();
   const threadId = composer.scope.kind === "thread" ? composer.scope.threadId : null;
   const marks = useThreadMarks(threadId);
   const [sending, setSending] = useState(false);
-  if (threadId === null || marks.length === 0) return null;
+  const [pending, setPending] = useState<PendingSend | null>(null);
+
+  // Submit only once the inserted replies have reached a render. The host
+  // decides whether Enter may submit (`isSubmittingBlocked`) from the draft it
+  // last rendered, so calling `submit` right after `insert` with an empty
+  // message box is rejected with "Type a message first."
+  const draft = composer.draft;
+  useEffect(() => {
+    if (pending === null || draft === pending.saved) return;
+    setPending(null);
+    const { threadId: sentThreadId, sent, saved } = pending;
+    // The SDK requires an options object; `experimental_data` only reaches
+    // other plugins' dispatch hooks, never the agent.
+    composer
+      .submit({ experimental_data: null })
+      .then(() => marksStore().remove(sentThreadId, sent))
+      .catch((cause: unknown) => {
+        composer.replace(saved);
+        toast.error(
+          `Replies not sent: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      })
+      .finally(() => setSending(false));
+  }, [pending, draft, composer]);
+
+  // Enter in an empty message box submits the replies, as if the user had
+  // clicked "Submit replies". BB offers no composer key hook, so this listens
+  // on the window (capture phase, ahead of BB's own key handlers). It acts
+  // when the key comes from this composer's editor (the nearest editable
+  // element around the bar) or from no control at all (focus on the page
+  // itself, e.g. after reading or marking lines). Enter on any other input,
+  // button, link, menu or dialog keeps its usual meaning, as does Enter with
+  // text in the box.
+  const barRef = useRef<HTMLDivElement>(null);
+  const enterSubmitRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const submitReplies = enterSubmitRef.current;
+      const bar = barRef.current;
+      if (submitReplies === null || bar === null) return;
+      if (event.key !== "Enter" || event.isComposing) return;
+      if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || bar.offsetParent === null) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!composerEditorOf(bar)?.contains(target) && target.closest(INTERACTIVE) !== null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      submitReplies();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  if (threadId === null || marks.length === 0) {
+    enterSubmitRef.current = null;
+    return null;
+  }
 
   const jump = async (direction: Direction) => {
     const result = await jumpToMark(threadId, direction);
@@ -105,29 +204,26 @@ function RepliesBar() {
     }
   };
 
-  const submit = async () => {
+  const submit = () => {
     if (sending) return;
     const sent = orderMarks(marks, rowRanks());
     const saved = composer.draft;
     setSending(true);
     try {
       composer.insert(formatReplies(sent), { at: "end", block: true });
-      // The SDK requires an options object; `experimental_data` only reaches
-      // other plugins' dispatch hooks, never the agent.
-      await composer.submit({ experimental_data: null });
-      marksStore().remove(threadId, sent);
+      setPending({ threadId, sent, saved });
     } catch (cause) {
       composer.replace(saved);
+      setSending(false);
       toast.error(
         `Replies not sent: ${cause instanceof Error ? cause.message : String(cause)}`,
       );
-    } finally {
-      setSending(false);
     }
   };
+  enterSubmitRef.current = composer.isEmpty ? submit : null;
 
   return (
-    <div className="lr-bar" role="region" aria-label="Line replies">
+    <div ref={barRef} className="lr-bar" role="region" aria-label="Line replies">
       <span className="lr-nav">
         <IconButton icon="arrow-up" label="Previous marked line" onClick={() => void jump("previous")} />
         <span className="lr-count">Replies: {marks.length}</span>
@@ -146,7 +242,7 @@ function RepliesBar() {
         type="button"
         className="lr-text-button lr-primary"
         disabled={sending}
-        onClick={() => void submit()}
+        onClick={submit}
       >
         {sending ? "Sending…" : "Submit replies"}
       </button>
